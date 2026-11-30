@@ -20,6 +20,7 @@ import textwrap
 _RESET = "\x1b[0m"
 _BOLD = "\x1b[1m"
 _DIM = "\x1b[2m"
+_STRIKE = "\x1b[9m"
 _HEADING = "\x1b[1;36m"
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 _DELIM_CELL_RE = re.compile(r"^:?-{1,}:?$")
@@ -226,36 +227,263 @@ def _parse_table(lines: list[str], start: int) -> tuple[
 
 def _inline(text: str, ansi: bool) -> str:
     """Render inline markdown (links, emphasis, code)."""
+    text = re.sub(r"<((?:https?|ftp):[^<>\s]+)>", r"\1", text)
+    text = re.sub(r"<([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})>",
+                  r"\1", text)
     text = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
     if ansi:
         text = re.sub(r"(\*\*|__)(.*?)\1",
                       lambda m: f"{_BOLD}{m.group(2)}{_RESET}",
                       text, flags=re.S)
+        text = re.sub(r"~~(.+?)~~",
+                      lambda m: f"{_STRIKE}{m.group(1)}{_RESET}", text)
         text = re.sub(r"`([^`]+)`",
                       lambda m: f"{_DIM}{m.group(1)}{_RESET}", text)
     else:
         text = re.sub(r"(\*\*|__)(.*?)\1", r"\2", text, flags=re.S)
+        text = re.sub(r"~~(.*?)~~", r"\1", text)
         text = re.sub(r"(\*|_)([^*_]+)\1", r"\2", text)
         text = re.sub(r"`([^`]*)`", r"\1", text)
     return text
+
+
+_HL_KW = "\x1b[1;35m"
+_HL_STR = "\x1b[32m"
+_HL_COM = "\x1b[2m"
+_HL_NUM = "\x1b[33m"
+_HL_ANSI = {"kw": _HL_KW, "str": _HL_STR, "com": _HL_COM, "num": _HL_NUM}
+
+_HL_CONFIGS = {
+    "python": {
+        "triple": True, "quotes": "\"'", "block": False,
+        "comments": ("#",),
+        "keywords": {
+            "False", "None", "True", "and", "as", "assert", "async",
+            "await", "break", "case", "class", "continue", "def", "del",
+            "elif", "else", "except", "finally", "for", "from", "global",
+            "if", "import", "in", "is", "lambda", "match", "nonlocal",
+            "not", "or", "pass", "raise", "return", "try", "while",
+            "with", "yield",
+        },
+    },
+    "javascript": {
+        "triple": False, "quotes": "\"'`", "block": True,
+        "comments": ("//",),
+        "keywords": {
+            "async", "await", "break", "case", "catch", "class", "const",
+            "continue", "debugger", "default", "delete", "do", "else",
+            "export", "extends", "false", "finally", "for", "function",
+            "if", "import", "in", "instanceof", "let", "new", "null",
+            "of", "return", "static", "super", "switch", "this", "throw",
+            "true", "try", "typeof", "undefined", "var", "void", "while",
+            "with", "yield",
+        },
+    },
+    "shell": {
+        "triple": False, "quotes": "\"'`", "block": False,
+        "comments": ("#",),
+        "keywords": {
+            "case", "coproc", "do", "done", "echo", "elif", "else",
+            "esac", "exit", "export", "fi", "for", "function", "if",
+            "in", "local", "printf", "return", "select", "test", "then",
+            "time", "until", "while",
+        },
+    },
+    "c": {
+        "triple": False, "quotes": "\"'", "block": True,
+        "comments": ("//",),
+        "keywords": {
+            "NULL", "_Bool", "_Complex", "_Imaginary", "auto", "break",
+            "case", "char", "const", "continue", "default", "do",
+            "double", "else", "enum", "extern", "false", "float", "for",
+            "goto", "if", "inline", "int", "long", "register",
+            "restrict", "return", "short", "signed", "sizeof", "static",
+            "struct", "switch", "true", "typedef", "union", "unsigned",
+            "void", "volatile", "while",
+        },
+    },
+    "json": {
+        "triple": False, "quotes": "\"", "block": False,
+        "comments": (),
+        "keywords": {"false", "null", "true"},
+    },
+}
+_HL_CONFIGS["ts"] = _HL_CONFIGS["javascript"]
+_HL_ALIASES = {
+    "py": "python", "js": "javascript", "ts": "javascript",
+    "sh": "shell", "bash": "shell", "zsh": "shell",
+    "h": "c", "cpp": "c", "hpp": "c", "cc": "c",
+}
+
+_HL_MASTER_RE = re.compile(
+    r'(?P<triple>"""|\'\'\')|(?P<quote>"|\'|`)|(?P<block>/\*)'
+    r"|(?P<comment>\#|//)|(?P<word>[A-Za-z_]\w*)"
+    r"|(?P<num>0[xX][0-9a-fA-F]+|\b\d+(?:\.\d+)?\b)|(?P<any>.)"
+)
+
+
+def _hl_config(lang: str) -> dict | None:
+    """Return the highlight config for a fence language, if known."""
+    lang = _HL_ALIASES.get(lang, lang)
+    return _HL_CONFIGS.get(lang)
+
+
+def _hl_find_close(text: str, start: int, closer: str) -> int:
+    """Index of an unescaped closer, or -1 when the line never closes."""
+    pos = start
+    while True:
+        pos = text.find(closer, pos)
+        if pos == -1:
+            return -1
+        backslashes = 0
+        check = pos - 1
+        while check >= start and text[check] == "\\":
+            backslashes += 1
+            check -= 1
+        if backslashes % 2 == 0:
+            return pos
+        pos += len(closer)
+
+
+def _hl_line(line: str, cfg: dict, cont: str | None
+             ) -> tuple[list[tuple[str, str]], str | None]:
+    """Split one line into (kind, text) tokens, tracking open spans."""
+    toks: list[tuple[str, str]] = []
+    if cont is not None:
+        end = line.find(cont)
+        if end == -1:
+            return [("str" if cont != "*/" else "com", line)], cont
+        kind = "str" if cont != "*/" else "com"
+        toks.append((kind, line[:end + len(cont)]))
+        line = line[end + len(cont):]
+        cont = None
+    pos = 0
+    while pos < len(line):
+        match = _HL_MASTER_RE.match(line, pos)
+        assert match is not None
+        kind = match.lastgroup or "any"
+        if kind == "triple":
+            opener = match.group(0)
+            if not cfg["triple"]:
+                toks.append(("plain", opener))
+            else:
+                close = line.find(opener, match.end())
+                if close == -1:
+                    toks.append(("str", line[match.start():]))
+                    cont = opener
+                    break
+                toks.append(("str", line[match.start():
+                                        close + len(opener)]))
+                pos = close + len(opener)
+                continue
+        elif kind == "quote":
+            opener = match.group(0)
+            if opener not in cfg["quotes"]:
+                toks.append(("plain", opener))
+            else:
+                close = _hl_find_close(line, match.end(), opener)
+                if close == -1:
+                    toks.append(("str", line[match.start():]))
+                    break
+                toks.append(("str", line[match.start():
+                                        close + len(opener)]))
+                pos = close + len(opener)
+                continue
+        elif kind == "block" and cfg["block"]:
+            close = line.find("*/", match.end())
+            if close == -1:
+                toks.append(("com", line[match.start():]))
+                cont = "*/"
+                break
+            toks.append(("com", line[match.start():close + 2]))
+            pos = close + 2
+            continue
+        elif kind == "comment" and match.group(0) in cfg["comments"]:
+            toks.append(("com", line[match.start():]))
+            break
+        elif kind == "word":
+            word = match.group(0)
+            toks.append(("kw" if word in cfg["keywords"] else "plain",
+                         word))
+        elif kind == "num":
+            toks.append(("num", match.group(0)))
+        else:
+            toks.append(("plain", match.group(0)))
+        pos = match.end()
+    return toks, cont
+
+
+def _hl_render_ansi(toks: list[tuple[str, str]]) -> str:
+    """Render highlight tokens with ANSI colors."""
+    parts = []
+    for kind, text in toks:
+        if not text:
+            continue
+        parts.append(f"{_HL_ANSI[kind]}{text}{_RESET}"
+                     if kind in _HL_ANSI else text)
+    return "".join(parts)
+
+
+def _highlight_block(lines: list[str], lang: str, ansi: bool
+                     ) -> list[str]:
+    """Render a fenced code block, highlighted when the language is known."""
+    cfg = _hl_config(lang)
+    if cfg is None:
+        return [f"{_DIM}{line}{_RESET}" if ansi else line
+                for line in lines]
+    out: list[str] = []
+    cont: str | None = None
+    for line in lines:
+        toks, cont = _hl_line(line, cfg, cont)
+        out.append(_hl_render_ansi(toks) if ansi
+                   else "".join(text for _, text in toks))
+    return out
+
+
+def _highlight_block_html(lines: list[str], lang: str) -> str:
+    """Render a fenced code block as escaped HTML, spans when known."""
+    cfg = _hl_config(lang)
+    if cfg is None:
+        return "\n".join(html.escape(item) for item in lines)
+    out: list[str] = []
+    cont: str | None = None
+    for line in lines:
+        toks, cont = _hl_line(line, cfg, cont)
+        parts = []
+        for kind, text in toks:
+            if not text:
+                continue
+            escaped = html.escape(text, quote=False)
+            parts.append(f'<span class="tok-{kind}">{escaped}</span>'
+                         if kind != "plain" else escaped)
+        out.append("".join(parts))
+    return "\n".join(out)
 
 
 def render_text(text: str, width: int, ansi: bool) -> str:
     """Render markdown as wrapped plain text, ANSI when asked."""
     out: list[str] = []
     in_fence = False
+    fence_lines: list[str] = []
+    fence_lang = ""
     lines = text.splitlines()
     pos = 0
     while pos < len(lines):
         line = lines[pos]
         stripped = line.strip()
         if stripped.startswith("```"):
+            if in_fence:
+                out.extend(_highlight_block(fence_lines, fence_lang, ansi))
+                fence_lines = []
+            else:
+                info = stripped[3:].strip()
+                fence_lang = info.split()[0].lower() if info else ""
             in_fence = not in_fence
             pos += 1
             continue
         if in_fence:
-            out.append(f"{_DIM}{line}{_RESET}" if ansi else line)
+            fence_lines.append(line)
             pos += 1
             continue
         heading = re.match(r"^(#{1,6})\s+(.*)", line)
@@ -282,7 +510,12 @@ def render_text(text: str, width: int, ansi: bool) -> str:
             continue
         bullet = re.match(r"^(\s*(?:[-*+]|\d+\.)\s+)(.*)", line)
         if bullet:
-            marker, rest = bullet.group(1), _inline(bullet.group(2), ansi)
+            marker, raw = bullet.group(1), bullet.group(2)
+            task = re.match(r"\[([ xX])\]\s+(.*)", raw)
+            if task is not None:
+                box = "☑" if task.group(1).lower() == "x" else "☐"
+                raw = f"{box} {task.group(2)}"
+            rest = _inline(raw, ansi)
             wrapped = textwrap.wrap(rest, width - len(marker)) or [""]
             out.append(marker + wrapped[0])
             out.extend(" " * len(marker) + item for item in wrapped[1:])
@@ -297,15 +530,22 @@ def render_text(text: str, width: int, ansi: bool) -> str:
             continue
         out.extend(textwrap.wrap(_inline(line, ansi), width) or [""])
         pos += 1
+    if in_fence:
+        out.extend(_highlight_block(fence_lines, fence_lang, ansi))
     return "\n".join(out).rstrip() + "\n"
 
 
 def _inline_html(text: str) -> str:
     """Render inline markdown as HTML."""
     text = html.escape(text, quote=False)
+    text = re.sub(r"&lt;((?:https?|ftp):[^<>\s]+)&gt;",
+                  r'<a href="\1">\1</a>', text)
+    text = re.sub(r"&lt;([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})&gt;",
+                  r'<a href="mailto:\1">\1</a>', text)
     text = re.sub(r"`([^`]+)`", lambda m: f"<code>{m.group(1)}</code>",
                   text)
     text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(r"~~(.+?)~~", r"<del>\1</del>", text)
     text = re.sub(r"\*(.+?)\*", r"<em>\1</em>", text)
     text = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)",
                   r'<img alt="\1" src="\2">', text)
@@ -345,6 +585,7 @@ def export_html(text: str) -> str:
     body: list[str] = []
     in_fence = False
     fence: list[str] = []
+    fence_lang = ""
     open_list: str | None = None
 
     def close_list() -> None:
@@ -360,11 +601,13 @@ def export_html(text: str) -> str:
         stripped = line.strip()
         if stripped.startswith("```"):
             if in_fence:
-                code = "\n".join(html.escape(item) for item in fence)
+                code = _highlight_block_html(fence, fence_lang)
                 body.append(f"<pre><code>{code}</code></pre>")
                 fence = []
             else:
                 close_list()
+                info = stripped[3:].strip()
+                fence_lang = info.split()[0].lower() if info else ""
             in_fence = not in_fence
             pos += 1
             continue
@@ -403,7 +646,14 @@ def export_html(text: str) -> str:
                 close_list()
                 body.append(f"<{kind}>")
                 open_list = kind
-            body.append(f"<li>{_inline_html(item.group(2))}</li>")
+            task = re.match(r"\[([ xX])\]\s+(.*)", item.group(2))
+            if task is not None:
+                checked = " checked" if task.group(1).lower() == "x" else ""
+                cell = (f'<input type="checkbox" disabled{checked}> '
+                        f"{_inline_html(task.group(2))}")
+                body.append(f"<li>{cell}</li>")
+            else:
+                body.append(f"<li>{_inline_html(item.group(2))}</li>")
             pos += 1
             continue
         close_list()
@@ -415,6 +665,9 @@ def export_html(text: str) -> str:
         "<!doctype html><html><head><meta charset='utf-8'>"
         "<style>body{max-width:45em;margin:2em auto;font:sans-serif;"
         "line-height:1.6}pre{background:#eee;padding:1em;overflow:auto}"
+        ".tok-kw{color:#d73a49;font-weight:bold}"
+        ".tok-str{color:#032f62}.tok-com{color:#6a737d;font-style:italic}"
+        ".tok-num{color:#005cc5}"
         "table{border-collapse:collapse;margin:1em 0}"
         "th,td{border:1px solid #ccc;padding:.3em .6em;text-align:left}"
         "</style></head><body>" + "\n".join(body) + "</body></html>"

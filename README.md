@@ -8,8 +8,8 @@
 BSD-3-Clause, Copyright (c) 2026 Capsize LLC — see [LICENSE](LICENSE).
 
 Pretty terminal markdown viewer: `md <file>` prints a nicely formatted view
-in the terminal (stdlib-only, with pager) — tables, HTML export, no browser
-needed and no third-party packages.
+in the terminal (stdlib-only, with pager) — tables, syntax highlighting,
+HTML export, no browser needed and no third-party packages.
 
 ## Install
 
