@@ -24,10 +24,14 @@ server needs the `mcp` SDK (`python -m pip install ".[mcp]"`).
 
 ```sh
 md README.md                 # pretty view with pager
+md .                         # browse directory: arrow keys, Enter opens, q quits
 md --plain README.md         # plain text (pipes, agents)
 md --html out.html README.md # standalone HTML page
 cat file.md | md             # stdin works too
 ```
+
+In the directory browser, opening a document and quitting its pager
+returns to the same menu position.
 
 ## MCP server (agents)
 

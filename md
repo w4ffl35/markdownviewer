@@ -674,6 +674,331 @@ def export_html(text: str) -> str:
     )
 
 
+_MARKDOWN_EXTS = (".md", ".markdown", ".mdown", ".mkd")
+
+
+def list_markdown_files(directory: str) -> list[str]:
+    """Return sorted full paths of markdown files directly in directory."""
+    names = os.listdir(directory)
+    out = []
+    for name in names:
+        full = os.path.join(directory, name)
+        try:
+            if not os.path.isfile(full):
+                continue
+        except OSError:
+            continue
+        if name.lower().endswith(_MARKDOWN_EXTS):
+            out.append(full)
+    out.sort(key=lambda item: os.path.basename(item).lower())
+    return out
+
+
+def _file_title(path: str) -> str:
+    """Return the first ATX heading, else the filename stem."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for _ in range(30):
+                line = handle.readline()
+                if not line:
+                    break
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                match = re.match(r"^#{1,6}\s+(.*)", stripped)
+                if match:
+                    title = _inline(match.group(1).strip(), False).strip()
+                    title = re.sub(r"\s+", " ", title)
+                    if title:
+                        return title[:100]
+    except OSError:
+        pass
+    stem = os.path.splitext(os.path.basename(path))[0]
+    return stem or os.path.basename(path)
+
+
+def _menu_adjust_top(selected: int, top: int, visible: int) -> int:
+    """Shift the scroll offset so the selection stays visible."""
+    if visible <= 0:
+        return 0
+    if selected < top:
+        return selected
+    if selected >= top + visible:
+        return selected - visible + 1
+    return top
+
+
+def render_menu(label: str, entries: list[tuple[str, str]], selected: int,
+                top: int, visible: int, width: int, ansi: bool) -> str:
+    """Render the directory table of contents as text (no clear codes)."""
+    width = max(width, 20)
+    count = len(entries)
+    noun = "file" if count == 1 else "files"
+    header = f"{label} ({count} {noun})"
+    lines = [f"{_BOLD}{header}{_RESET}" if ansi else header]
+    lines.append("─" * min(len(header), width))
+    end = min(count, top + max(visible, 1))
+    for index in range(top, end):
+        fname, title = entries[index]
+        suffix = f" ({fname})"
+        budget = width - 4
+        if budget < 1:
+            text = ""
+        elif len(title) + len(suffix) <= budget:
+            text = title + suffix
+        elif budget > len(suffix) + 4:
+            text = title[:budget - len(suffix) - 1] + "…" + suffix
+        else:
+            text = (fname if len(fname) <= budget
+                    else fname[:budget - 1] + "…")
+        marker = "▸" if index == selected else " "
+        row = f"{marker} {text}"
+        if ansi and index == selected:
+            row = f"\x1b[7m{row}\x1b[0m"
+        lines.append(row)
+    lines.append("")
+    hint = "↑↓ navigate · Enter open · q quit"
+    lines.append(f"{_DIM}{hint}{_RESET}" if ansi else hint)
+    return "\n".join(lines)
+
+
+def _parse_key_bytes(first: bytes, rest: bytes) -> str:
+    """Map raw key bytes to a menu action (pure, testable)."""
+    if first == b"":
+        return "quit"
+    if first == b"\x1b":
+        if not rest:
+            return "quit"
+        try:
+            seq = rest.decode("utf-8")
+        except UnicodeDecodeError:
+            return "unknown"
+        if seq in ("[A", "OA"):
+            return "up"
+        if seq in ("[B", "OB"):
+            return "down"
+        if seq in ("[H", "[1~", "[7~", "OH"):
+            return "home"
+        if seq in ("[F", "[4~", "[8~", "OF"):
+            return "end"
+        if seq == "[5~":
+            return "pageup"
+        if seq == "[6~":
+            return "pagedown"
+        if seq.startswith("[5") or seq.startswith("[6"):
+            return "pageup" if seq[1] == "5" else "pagedown"
+        if seq.startswith(("[1", "[7")):
+            return "home"
+        if seq.startswith(("[4", "[8")):
+            return "end"
+        if seq in ("[C", "[D", "OC", "OD"):
+            return "unknown"
+        if len(seq) == 1:
+            return "quit"
+        return "unknown"
+    try:
+        char = first.decode("utf-8")
+    except UnicodeDecodeError:
+        return "unknown"
+    if char in ("\r", "\n"):
+        return "enter"
+    if char in ("q", "Q", "\x03", "\x04"):
+        return "quit"
+    if char in ("k", "K"):
+        return "up"
+    if char in ("j", "J"):
+        return "down"
+    if char == " ":
+        return "pagedown"
+    if char == "g":
+        return "home"
+    if char == "G":
+        return "end"
+    return "unknown"
+
+
+def _read_menu_key() -> str:
+    """Read one menu key in raw mode; caller must be on a tty.
+
+    Uses unbuffered os.read so escape sequences are never stranded in
+    the text wrapper's buffer (which made arrow keys read as bare ESC).
+    """
+    import select
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        first = os.read(fd, 1)
+        if first == b"":
+            return "quit"
+        if first != b"\x1b":
+            return _parse_key_bytes(first, b"")
+        ready, _, _ = select.select([fd], [], [], 0.15)
+        if not ready:
+            return "quit"
+        rest = os.read(fd, 16)
+        while (len(rest) < 8 and len(rest) >= 2
+               and rest[:1] == b"[" and 48 <= rest[1] <= 57
+               and not rest.endswith(b"~")):
+            ready, _, _ = select.select([fd], [], [], 0.1)
+            if not ready:
+                break
+            more = os.read(fd, 8)
+            if not more:
+                break
+            rest += more
+        return _parse_key_bytes(first, rest)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def _view_file_paused(path: str, width: int, ansi: bool,
+                       use_pager: bool) -> None:
+    """Render one file with the pager, else pause so it can be read."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"md: {exc}", file=sys.stderr)
+        return
+    if not text.strip():
+        print(f"md: empty file: {path}", file=sys.stderr)
+        return
+    render_width = width or shutil.get_terminal_size().columns
+    rendered = render_text(text, render_width, ansi)
+    if ansi:
+        rendered = (f"{path}\n{'─' * min(len(path), render_width)}\n"
+                    + rendered)
+    if ansi and use_pager and (rendered.count("\n") >
+                               shutil.get_terminal_size().lines - 2):
+        pydoc.pager(rendered)
+        return
+    sys.stdout.write("\x1b[2J\x1b[H")
+    sys.stdout.write(rendered)
+    if not rendered.endswith("\n"):
+        sys.stdout.write("\n")
+    hint = "— Press q or Enter to return —"
+    sys.stdout.write(f"\n{_DIM}{hint}{_RESET}\n" if ansi else f"\n{hint}\n")
+    sys.stdout.flush()
+    try:
+        _read_menu_key()
+    except Exception:
+        try:
+            input()
+        except EOFError:
+            pass
+
+
+def _browse_numbered(directory: str, full_paths: list[str],
+                     entries: list[tuple[str, str]], width: int, ansi: bool,
+                     use_pager: bool) -> int:
+    """Fallback browser when raw arrow-key mode is unavailable."""
+    while True:
+        for pos, (fname, title) in enumerate(entries, 1):
+            print(f"{pos}. {title} ({fname})")
+        try:
+            choice = input("Open file number (q to quit): ").strip()
+        except EOFError:
+            return 0
+        if choice.lower() in ("", "q", "quit", "exit"):
+            return 0
+        try:
+            index = int(choice) - 1
+        except ValueError:
+            continue
+        if 0 <= index < len(full_paths):
+            _view_file_paused(full_paths[index], width, ansi, use_pager)
+
+
+def browse_directory(directory: str, width: int, ansi: bool,
+                     use_pager: bool = True, _keys: list[str] | None = None,
+                     _view=None) -> int:
+    """Browse markdown files with an arrow-key menu; selection persists."""
+    try:
+        full_paths = list_markdown_files(directory)
+    except OSError as exc:
+        print(f"md: cannot list {directory}: {exc}", file=sys.stderr)
+        return 1
+    if not full_paths:
+        print(f"md: no markdown files in {directory}", file=sys.stderr)
+        return 1
+    entries = [(os.path.basename(item), _file_title(item))
+               for item in full_paths]
+    if _keys is not None:
+        selected = 0
+        for key in _keys:
+            if key == "up":
+                selected = (selected - 1) % len(entries)
+            elif key == "down":
+                selected = (selected + 1) % len(entries)
+            elif key == "home":
+                selected = 0
+            elif key == "end":
+                selected = len(entries) - 1
+            elif key == "enter" and _view is not None:
+                _view(full_paths[selected])
+            elif key == "quit":
+                break
+        return 0
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        for fname, title in entries:
+            sys.stdout.write(f"{title} — {fname}\n")
+        return 0
+    try:
+        import termios  # noqa: F401
+        import tty  # noqa: F401
+    except ImportError:
+        return _browse_numbered(directory, full_paths, entries,
+                                width, ansi, use_pager)
+    selected = 0
+    top = 0
+    sys.stdout.write("\x1b[?25l")
+    sys.stdout.flush()
+    try:
+        while True:
+            size = shutil.get_terminal_size()
+            render_width = width or size.columns
+            visible = max(size.lines - 6, 1)
+            top = _menu_adjust_top(selected, top, visible)
+            sys.stdout.write("\x1b[2J\x1b[H")
+            sys.stdout.write(render_menu(directory, entries, selected,
+                                         top, visible, render_width,
+                                         ansi))
+            sys.stdout.write("\n")
+            sys.stdout.flush()
+            try:
+                key = _read_menu_key()
+            except Exception:
+                break
+            if key == "up":
+                selected = (selected - 1) % len(entries)
+            elif key == "down":
+                selected = (selected + 1) % len(entries)
+            elif key == "pageup":
+                selected = max(0, selected - visible)
+            elif key == "pagedown":
+                selected = min(len(entries) - 1, selected + visible)
+            elif key == "home":
+                selected = 0
+            elif key == "end":
+                selected = len(entries) - 1
+            elif key == "enter":
+                sys.stdout.write("\x1b[?25h")
+                sys.stdout.flush()
+                _view_file_paused(full_paths[selected], width, ansi,
+                                  use_pager)
+                sys.stdout.write("\x1b[?25l")
+                sys.stdout.flush()
+            elif key == "quit":
+                break
+    finally:
+        sys.stdout.write("\x1b[?25h")
+        sys.stdout.flush()
+    return 0
+
+
 def read_source(path: str | None) -> tuple[str, str]:
     """Return (label, text) from a file or stdin."""
     if path is None or path == "-":
@@ -691,14 +1016,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="md",
         description="Pretty terminal markdown viewer (stdlib only): "
-                    "tables, syntax highlighting, pager, HTML export.",
+                    "tables, syntax highlighting, pager, HTML export, "
+                    "directory browser.",
         epilog="examples:\n"
                "  md README.md\n"
+               "  md .                          # browse directory\n"
                "  cat file.md | md\n"
                "  md --html out.html README.md",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("file", nargs="?",
-                        help="markdown file (- or omitted = stdin)")
+                        help="markdown file, directory, or -/omitted for stdin")
     parser.add_argument("--plain", action="store_true",
                         help="plain text, no ANSI")
     parser.add_argument("--width", type=int, default=0,
@@ -714,10 +1041,19 @@ def main(argv: list[str] | None = None) -> int:
     """Run the viewer."""
     args = build_parser().parse_args(argv)
     if args.file is None and sys.stdin.isatty():
-        print("md: no input: pass a markdown file or pipe one on stdin",
-              file=sys.stderr)
+        print("md: no input: pass a markdown file or directory, "
+              "or pipe one on stdin", file=sys.stderr)
         print("try `md --help` for usage", file=sys.stderr)
         return 2
+    if args.file is not None and os.path.isdir(args.file):
+        if args.html is not None:
+            print("md: cannot export a directory to HTML",
+                  file=sys.stderr)
+            return 1
+        width = args.width or shutil.get_terminal_size().columns
+        ansi = sys.stdout.isatty() and not args.plain
+        return browse_directory(args.file, width, ansi,
+                                use_pager=not args.no_pager)
     try:
         label, text = read_source(args.file)
     except (FileNotFoundError, IsADirectoryError) as exc:
