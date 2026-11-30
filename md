@@ -21,6 +21,207 @@ _RESET = "\x1b[0m"
 _BOLD = "\x1b[1m"
 _DIM = "\x1b[2m"
 _HEADING = "\x1b[1;36m"
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_DELIM_CELL_RE = re.compile(r"^:?-{1,}:?$")
+
+
+def _visible_len(text: str) -> int:
+    """Width of text as shown, ignoring ANSI escapes."""
+    return len(_ANSI_RE.sub("", text))
+
+
+def _split_table_row(line: str) -> list[str]:
+    """Split a markdown table row on unescaped pipes outside code spans."""
+    cells: list[str] = []
+    current: list[str] = []
+    escaped = False
+    in_code = False
+    for char in line.strip():
+        if escaped:
+            current.append(char)
+            escaped = False
+        elif char == "\\":
+            escaped = True
+            current.append(char)
+        elif char == "`":
+            in_code = not in_code
+            current.append(char)
+        elif char == "|" and not in_code:
+            cells.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    cells.append("".join(current))
+    stripped = line.strip()
+    if stripped.startswith("|") and cells and not cells[0].strip():
+        cells.pop(0)
+    if (stripped.endswith("|") and not stripped.endswith("\\|")
+            and cells and not cells[-1].strip()):
+        cells.pop()
+    return [cell.strip().replace("\\|", "|") for cell in cells]
+
+
+def _is_delim_row(cells: list[str]) -> bool:
+    """True when every cell looks like ---, :-: or a :--- alignment."""
+    return bool(cells) and all(_DELIM_CELL_RE.match(cell) for cell in cells)
+
+
+def _delim_alignments(cells: list[str]) -> list[str]:
+    """Map delimiter cells to left/center/right alignment."""
+    aligns: list[str] = []
+    for cell in cells:
+        left, right = cell.startswith(":"), cell.endswith(":")
+        aligns.append("center" if left and right
+                      else "right" if right else "left")
+    return aligns
+
+
+def _wrap_ansi(text: str, width: int) -> list[str]:
+    """Greedy word wrap that measures visible width, keeping ANSI state."""
+    width = max(width, 1)
+    words = text.split(" ")
+    lines: list[str] = []
+    current = ""
+    current_len = 0
+    active = ""
+
+    def close(line: str) -> str:
+        return line + _RESET if active and _ANSI_RE.search(line) else line
+
+    for word in words:
+        for code in _ANSI_RE.findall(word + " "):
+            active = "" if code == _RESET else code
+        plain = _ANSI_RE.sub("", word)
+        if not plain:
+            current += word + " "
+            continue
+        if current_len == 0:
+            budget = width
+        else:
+            budget = width - current_len - 1
+        if _visible_len(word) <= budget:
+            if current_len:
+                current += " "
+                current_len += 1
+            current += word
+            current_len += len(plain)
+            continue
+        if current:
+            lines.append(close(current))
+            current, current_len = "", 0
+            if active:
+                current = active
+        while len(plain) > width:
+            lines.append(close(current + plain[:width]))
+            plain = plain[width:]
+            current = active if active else ""
+        current += plain
+        current_len = len(plain)
+    lines.append(close(current) if current or not lines else "")
+    return [line.strip(" ") if not _ANSI_RE.search(line)
+            else line for line in lines]
+
+
+def _fit_column_widths(natural: list[int], available: int) -> list[int]:
+    """Shrink columns proportionally to fit, never below 1."""
+    widths = [max(n, 1) for n in natural]
+    while sum(widths) > available:
+        widest = max(range(len(widths)),
+                     key=lambda i: (widths[i], -i))
+        if widths[widest] <= 1:
+            break
+        widths[widest] -= 1
+    return widths
+
+
+def _pad_cell(text: str, width: int, align: str) -> str:
+    """Pad rendered cell text to width following its alignment."""
+    gap = width - _visible_len(text)
+    if align == "right":
+        return " " * gap + text
+    if align == "center":
+        left = gap // 2
+        return " " * left + text + " " * (gap - left)
+    return text + " " * gap
+
+
+def render_table(header: list[str], aligns: list[str],
+                 rows: list[list[str]], width: int, ansi: bool) -> str:
+    """Render a parsed table as a unicode box grid fitting width."""
+    count = max(len(header), len(aligns), 1)
+    header = (header + [""] * count)[:count]
+    aligns = (aligns + ["left"] * count)[:count]
+    fixed: list[list[str]] = []
+    for row in rows:
+        fixed.append((row + [""] * count)[:count])
+    rendered = [[_inline(cell, ansi) for cell in header]]
+    rendered += [[_inline(cell, ansi) for cell in row] for row in fixed]
+    natural = [1] * count
+    for row in rendered:
+        for index, cell in enumerate(row):
+            natural[index] = max(natural[index], _visible_len(cell))
+    available = max(width - (3 * count + 1), count)
+    widths = _fit_column_widths(natural, available)
+    wrapped: list[list[list[str]]] = []
+    for row in rendered:
+        wrapped.append([_wrap_ansi(cell, widths[index])
+                        for index, cell in enumerate(row)])
+    top = "┌" + "┬".join("─" * (item + 2) for item in widths) + "┐"
+    mid = "├" + "┼".join("─" * (item + 2) for item in widths) + "┤"
+    bottom = "└" + "┴".join("─" * (item + 2) for item in widths) + "┘"
+
+    def row_lines(cells: list[list[str]]) -> list[str]:
+        height = max(len(item) for item in cells)
+        lines = []
+        for depth in range(height):
+            parts = []
+            for index, cell in enumerate(cells):
+                chunk = cell[depth] if depth < len(cell) else ""
+                parts.append(" " + _pad_cell(chunk, widths[index],
+                                             aligns[index]) + " ")
+            lines.append("│" + "│".join(parts) + "│")
+        return lines
+
+    out = [top]
+    head = wrapped[0]
+    if ansi:
+        head = [[f"{_BOLD}{chunk}{_RESET}" if _visible_len(chunk) else chunk
+                 for chunk in cell] for cell in head]
+    out.extend(row_lines(head))
+    out.append(mid)
+    for index, row in enumerate(wrapped[1:]):
+        out.extend(row_lines(row))
+        if index < len(wrapped[1:]) - 1:
+            out.append(mid)
+    out.append(bottom)
+    return "\n".join(out)
+
+
+def _parse_table(lines: list[str], start: int) -> tuple[
+        list[str], list[str], list[list[str]], int] | None:
+    """Parse a GFM table at lines[start]; None when not a table."""
+    if "|" not in lines[start] or start + 1 >= len(lines):
+        return None
+    header = _split_table_row(lines[start])
+    delim = _split_table_row(lines[start + 1])
+    if not _is_delim_row(delim) or len(header) != len(delim):
+        return None
+    count = len(header)
+    aligns = _delim_alignments(delim)
+    rows: list[list[str]] = []
+    pos = start + 2
+    while pos < len(lines):
+        line = lines[pos]
+        if not line.strip() or "|" not in line:
+            break
+        if line.strip().startswith("```"):
+            break
+        cells = _split_table_row(line)
+        if _is_delim_row(cells):
+            break
+        rows.append(cells)
+        pos += 1
+    return header, aligns, rows, pos
 
 
 def _inline(text: str, ansi: bool) -> str:
@@ -44,13 +245,18 @@ def render_text(text: str, width: int, ansi: bool) -> str:
     """Render markdown as wrapped plain text, ANSI when asked."""
     out: list[str] = []
     in_fence = False
-    for line in text.splitlines():
+    lines = text.splitlines()
+    pos = 0
+    while pos < len(lines):
+        line = lines[pos]
         stripped = line.strip()
         if stripped.startswith("```"):
             in_fence = not in_fence
+            pos += 1
             continue
         if in_fence:
             out.append(f"{_DIM}{line}{_RESET}" if ansi else line)
+            pos += 1
             continue
         heading = re.match(r"^(#{1,6})\s+(.*)", line)
         if heading:
@@ -59,12 +265,20 @@ def render_text(text: str, width: int, ansi: bool) -> str:
             rule = "=" if len(heading.group(1)) == 1 else "-"
             out.append(f"{_HEADING}{title}{_RESET}" if ansi else title)
             out.append(rule * min(len(plain), width))
+            pos += 1
             continue
         if re.match(r"^---+\s*$", line):
             out.append("─" * width)
+            pos += 1
             continue
         if not stripped:
             out.append("")
+            pos += 1
+            continue
+        parsed = _parse_table(lines, pos)
+        if parsed is not None:
+            header, aligns, rows, pos = parsed
+            out.append(render_table(header, aligns, rows, width, ansi))
             continue
         bullet = re.match(r"^(\s*(?:[-*+]|\d+\.)\s+)(.*)", line)
         if bullet:
@@ -72,14 +286,17 @@ def render_text(text: str, width: int, ansi: bool) -> str:
             wrapped = textwrap.wrap(rest, width - len(marker)) or [""]
             out.append(marker + wrapped[0])
             out.extend(" " * len(marker) + item for item in wrapped[1:])
+            pos += 1
             continue
         quote = re.match(r"^(>\s*)+(.*)", line)
         if quote:
             body = _inline(quote.group(2), ansi)
             out.extend("│ " + item for item in
                        textwrap.wrap(body, width - 2) or [""])
+            pos += 1
             continue
         out.extend(textwrap.wrap(_inline(line, ansi), width) or [""])
+        pos += 1
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -96,6 +313,33 @@ def _inline_html(text: str) -> str:
                   r'<a href="\2">\1</a>', text)
 
 
+def _render_table_html(header: list[str], aligns: list[str],
+                       rows: list[list[str]]) -> str:
+    """Render a parsed table as an HTML table element."""
+    count = max(len(header), len(aligns), 1)
+    header = (header + [""] * count)[:count]
+    aligns = (aligns + ["left"] * count)[:count]
+
+    def style(align: str) -> str:
+        return (f' style="text-align:{align}"'
+                if align in ("center", "right") else "")
+
+    parts = ["<table>", "<thead><tr>"]
+    parts.extend(f"<th{style(align)}>{_inline_html(cell)}</th>"
+                 for cell, align in zip(header, aligns))
+    parts.append("</tr></thead>")
+    parts.append("<tbody>")
+    for row in rows:
+        row = (row + [""] * count)[:count]
+        parts.append("<tr>")
+        parts.extend(f"<td{style(align)}>{_inline_html(cell)}</td>"
+                     for cell, align in zip(row, aligns))
+        parts.append("</tr>")
+    parts.append("</tbody>")
+    parts.append("</table>")
+    return "".join(parts)
+
+
 def export_html(text: str) -> str:
     """Convert markdown to a standalone HTML page (common cases)."""
     body: list[str] = []
@@ -109,7 +353,10 @@ def export_html(text: str) -> str:
             body.append(f"</{open_list}>")
             open_list = None
 
-    for line in text.splitlines():
+    lines = text.splitlines()
+    pos = 0
+    while pos < len(lines):
+        line = lines[pos]
         stripped = line.strip()
         if stripped.startswith("```"):
             if in_fence:
@@ -119,24 +366,35 @@ def export_html(text: str) -> str:
             else:
                 close_list()
             in_fence = not in_fence
+            pos += 1
             continue
         if in_fence:
             fence.append(line)
+            pos += 1
             continue
         heading = re.match(r"^(#{1,6})\s+(.*)", line)
         if heading:
             close_list()
             level = len(heading.group(1))
             body.append(f"<h{level}>{_inline_html(heading.group(2))}</h{level}>")
+            pos += 1
             continue
         if re.match(r"^---+\s*$", line):
             close_list()
             body.append("<hr>")
+            pos += 1
             continue
         if line.lstrip().startswith(">"):
             close_list()
             quote = re.sub(r"^(>\s*)+", "", line)
             body.append(f"<blockquote>{_inline_html(quote)}</blockquote>")
+            pos += 1
+            continue
+        parsed = _parse_table(lines, pos)
+        if parsed is not None:
+            header, aligns, rows, pos = parsed
+            close_list()
+            body.append(_render_table_html(header, aligns, rows))
             continue
         item = re.match(r"^\s*([-*+]|\d+\.)\s+(.*)", line)
         if item:
@@ -146,15 +404,19 @@ def export_html(text: str) -> str:
                 body.append(f"<{kind}>")
                 open_list = kind
             body.append(f"<li>{_inline_html(item.group(2))}</li>")
+            pos += 1
             continue
         close_list()
         if stripped:
             body.append(f"<p>{_inline_html(line.strip())}</p>")
+        pos += 1
     close_list()
     return (
         "<!doctype html><html><head><meta charset='utf-8'>"
         "<style>body{max-width:45em;margin:2em auto;font:sans-serif;"
         "line-height:1.6}pre{background:#eee;padding:1em;overflow:auto}"
+        "table{border-collapse:collapse;margin:1em 0}"
+        "th,td{border:1px solid #ccc;padding:.3em .6em;text-align:left}"
         "</style></head><body>" + "\n".join(body) + "</body></html>"
     )
 

@@ -1,9 +1,15 @@
 # markdownviewer
 
+[![Python >=3.11](https://img.shields.io/badge/python-%3E%3D3.11-blue)](pyproject.toml)
+[![Zero dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen)](pyproject.toml)
+[![Release](https://img.shields.io/github/v/release/w4ffl35/markdownviewer?sort=semver)](https://github.com/w4ffl35/markdownviewer/releases)
+[![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
+
 BSD-3-Clause, Copyright (c) 2026 Capsize LLC — see [LICENSE](LICENSE).
 
-Pretty markdown viewer: `md <file>` prints a nicely formatted view
-in the terminal (rich-powered, with pager). No browser needed.
+Pretty terminal markdown viewer: `md <file>` prints a nicely formatted view
+in the terminal (stdlib-only, with pager) — tables, HTML export, no browser
+needed and no third-party packages.
 
 ## Install
 
