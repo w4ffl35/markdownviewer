@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "markdownviewer"
-version = "0.2.0"
+version = "0.2.1"
 description = "Pretty terminal markdown viewer (md) plus MCP server"
 requires-python = ">=3.11"
 dependencies = []

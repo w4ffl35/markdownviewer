@@ -14,7 +14,7 @@ HTML export, no browser needed and no third-party packages.
 ## Install
 
 ```sh
-cp md ~/.local/bin/md && chmod +x ~/.local/bin/md
+ln -sf "$PWD/md" ~/.local/bin/md # symlink: stays in sync with the repo
 ```
 
 Requires only Python 3.11+ — no third-party packages. The MCP

@@ -689,8 +689,16 @@ def read_source(path: str | None) -> tuple[str, str]:
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI parser."""
     parser = argparse.ArgumentParser(
-        prog="md", description="Pretty markdown viewer (stdlib only)")
-    parser.add_argument("file", nargs="?", help="markdown file (- = stdin)")
+        prog="md",
+        description="Pretty terminal markdown viewer (stdlib only): "
+                    "tables, syntax highlighting, pager, HTML export.",
+        epilog="examples:\n"
+               "  md README.md\n"
+               "  cat file.md | md\n"
+               "  md --html out.html README.md",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("file", nargs="?",
+                        help="markdown file (- or omitted = stdin)")
     parser.add_argument("--plain", action="store_true",
                         help="plain text, no ANSI")
     parser.add_argument("--width", type=int, default=0,
@@ -705,6 +713,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Run the viewer."""
     args = build_parser().parse_args(argv)
+    if args.file is None and sys.stdin.isatty():
+        print("md: no input: pass a markdown file or pipe one on stdin",
+              file=sys.stderr)
+        print("try `md --help` for usage", file=sys.stderr)
+        return 2
     try:
         label, text = read_source(args.file)
     except (FileNotFoundError, IsADirectoryError) as exc:
