@@ -1,0 +1,6 @@
+markdownviewer (0.4.0) unstable; urgency=low
+
+  * C rewrite: single static-style binary, apt installable.
+  * Directory browser as differentiator; HTML via pandoc pipe (no --html).
+
+ -- Capsize LLC <dev@example.com>  Mon, 01 Dec 2026 05:00:00 +0000

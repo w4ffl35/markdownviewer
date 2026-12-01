@@ -1,57 +1,59 @@
 # markdownviewer
 
-[![Python >=3.11](https://img.shields.io/badge/python-%3E%3D3.11-blue)](pyproject.toml)
-[![Zero dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen)](pyproject.toml)
+[![C11](https://img.shields.io/badge/language-C11-blue)](src/main.c)
+[![Zero dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen)](Makefile)
 [![Release](https://img.shields.io/github/v/release/w4ffl35/markdownviewer?sort=semver)](https://github.com/w4ffl35/markdownviewer/releases)
 [![License: BSD-3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
 
 BSD-3-Clause, Copyright (c) 2026 Capsize LLC — see [LICENSE](LICENSE).
 
 Pretty terminal markdown viewer: `md <file>` prints a nicely formatted view
-in the terminal (stdlib-only, with pager) — tables, syntax highlighting,
-HTML export, no browser needed and no third-party packages.
+in the terminal (with pager) — tables, syntax highlighting, directory
+browser. No browser needed and no third-party packages. C single binary,
+apt-installable.
 
 ## Install
 
 ```sh
-ln -sf "$PWD/md" ~/.local/bin/md # symlink: stays in sync with the repo
+sudo apt install markdownviewer   # when in repo / PPA
 ```
 
-Requires only Python 3.11+ — no third-party packages. The MCP
-server needs the `mcp` SDK (`python -m pip install ".[mcp]"`).
+From source (Debian/Ubuntu):
+
+```sh
+sudo apt install -y gcc make
+make && sudo make install PREFIX=/usr
+```
+
+Or symlink for development:
+
+```sh
+make && ln -sf "$PWD/md" ~/.local/bin/md
+```
+
+Requires only `cc` — no runtime dependencies.
 
 ## Use
 
 ```sh
 md README.md                 # pretty view with pager
 md .                         # browse directory: arrow keys, Enter opens, q quits
-md --plain README.md         # plain text (pipes, agents)
-md --html out.html README.md # standalone HTML page
+md --plain README.md         # plain text (pipes, agents, pandoc)
 cat file.md | md             # stdin works too
 ```
 
 In the directory browser, opening a document and quitting its pager
 returns to the same menu position.
 
-## MCP server (agents)
-
-`markdown_mcp.py` exposes the viewer as a `view_markdown` tool over
-stdio, mirroring `packages/uwuchat-mcp/uwuchat_mcp.py`:
+HTML export is not a flag — pipe to `pandoc` (Unix style):
 
 ```sh
-python -m pip install ".[mcp]"
-markdown-mcp
+md --plain README.md | pandoc -s -f markdown -t html -o README.html
 ```
 
-```json
-{ "mcpServers": { "markdown": { "command": "markdown-mcp" } } }
+## Build
+
+```sh
+make        # builds ./md
+make test   # no test runner; use ./md --plain --width 40 README.md
 ```
-
-Set `MD_BIN` to override the `md` binary location.
-
-## UwUChat agent tool
-
-The agent also has a native `view_markdown` tool (no MCP hop):
-`server/src/airunner_engine/llm/tools/markdown_tools.py` in the
-airunner tree, registered under the FILE category. Ask the agent to
-"view <file>" and it renders any `.md` file as readable text.

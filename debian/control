@@ -1,0 +1,16 @@
+Source: markdownviewer
+Section: utils
+Priority: optional
+Maintainer: Capsize LLC <dev@example.com>
+Build-Depends: debhelper (>= 13), gcc
+Standards-Version: 4.6.5
+
+Package: markdownviewer
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: Pretty terminal markdown viewer (md)
+ Pretty terminal markdown viewer: `md <file>` prints a nicely formatted view
+ in the terminal (with pager) — tables, syntax highlighting, directory
+ browser. No browser needed and no third-party packages.
+ .
+ For HTML export use pandoc: `md --plain README.md | pandoc -s -f markdown -t html`.
